@@ -62,6 +62,9 @@ set(client_SRCS
 	${CMAKE_CURRENT_SOURCE_DIR}/joystick_controller.cpp
 	${CMAKE_CURRENT_SOURCE_DIR}/keycode.cpp
 	${CMAKE_CURRENT_SOURCE_DIR}/localplayer.cpp
+	${CMAKE_CURRENT_SOURCE_DIR}/mc_bridge_client.cpp
+	${CMAKE_CURRENT_SOURCE_DIR}/../network/mcbridge/mc_bridge_protocol.cpp
+	${CMAKE_CURRENT_SOURCE_DIR}/../network/mcbridge/mc_bridge_tcp.cpp
 	${CMAKE_CURRENT_SOURCE_DIR}/mapblock_mesh.cpp
 	${CMAKE_CURRENT_SOURCE_DIR}/mesh.cpp
 	${CMAKE_CURRENT_SOURCE_DIR}/mesh_generator_thread.cpp

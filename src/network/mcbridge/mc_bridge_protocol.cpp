@@ -4,6 +4,7 @@
 #include "mc_bridge_protocol.h"
 
 #include <json/json.h>
+#include <algorithm>
 #include <memory>
 #include <sstream>
 

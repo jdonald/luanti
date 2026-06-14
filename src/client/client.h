@@ -38,6 +38,7 @@ class LuaError;
 class MapDatabase;
 class MeshUpdateManager;
 class Minimap;
+class McBridgeClient;
 class ModChannelMgr;
 class MtEventManager;
 class NetworkPacket;
@@ -502,6 +503,9 @@ private:
 	ClientEnvironment m_env;
 	std::unique_ptr<ParticleManager> m_particle_manager;
 	std::unique_ptr<con::IConnection> m_con;
+	// When set, this client is driven by a Minecraft Java Edition bridge
+	// instead of a normal Luanti server connection (m_con stays null).
+	std::unique_ptr<McBridgeClient> m_mc_bridge;
 	std::string m_address_name;
 	ELoginRegister m_allow_login_or_register = ELoginRegister::Any;
 	Camera *m_camera = nullptr;

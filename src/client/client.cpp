@@ -3,6 +3,7 @@
 // Copyright (C) 2013 celeron55, Perttu Ahola <celeron55@gmail.com>
 
 #include "client.h"
+#include "mc_bridge_client.h"
 
 #include "chatmessage.h"
 #include "client/clientevent.h"
@@ -432,6 +433,32 @@ Client::~Client()
 
 void Client::connect(const Address &address, const std::string &address_name)
 {
+	// Minecraft Java Edition bridge mode: instead of a normal Luanti server
+	// connection, talk to the LMCB bridge over TCP and provide our own content.
+	if (g_settings->getBool("mc_bridge")) {
+		m_address_name = address_name;
+		m_mc_bridge = std::make_unique<McBridgeClient>();
+		std::string err;
+		const std::string host = address.serializeString();
+		if (!m_mc_bridge->connect(host, address.getPort(), err)) {
+			errorstream << "McBridge: could not connect to bridge " << host
+					<< ":" << address.getPort() << ": " << err << std::endl;
+			m_access_denied = true;
+			m_access_denied_reason = "Could not connect to MC bridge: " + err;
+			m_mc_bridge.reset();
+			return;
+		}
+		// We supply the content ourselves, so satisfy the download gates that
+		// Game::getServerContent() waits on.
+		m_mc_bridge->registerNodes(m_nodedef);
+		m_itemdef_received = true;
+		m_nodedef_received = true;
+		m_media_downloader.reset(); // mediaReceived() == true
+		m_state = LC_Init;          // Game::connectToServer() proceeds
+		infostream << "McBridge: running in Minecraft bridge mode" << std::endl;
+		return;
+	}
+
 	if (m_con) {
 		// can't do this if the connection has entered auth phase
 		sanity_check(m_state == LC_Created && m_proto_ver == 0);
@@ -1011,6 +1038,12 @@ void Client::initLocalMapSaving(const Address &address, const std::string &hostn
 
 void Client::ReceiveAll()
 {
+	// In Minecraft bridge mode there is no Luanti server; pump the bridge.
+	if (m_mc_bridge) {
+		m_mc_bridge->step(this, 0.0f);
+		return;
+	}
+
 	NetworkPacket pkt;
 	u64 start_ms = porting::getTimeMs();
 	const u64 budget = 10;
@@ -1102,6 +1135,10 @@ void Client::ProcessData(NetworkPacket *pkt)
 
 void Client::Send(NetworkPacket* pkt)
 {
+	// No Luanti server to send to in bridge mode (chat is routed separately).
+	if (m_mc_bridge)
+		return;
+
 	auto &scf = serverCommandFactoryTable[pkt->getCommand()];
 	FATAL_ERROR_IF(!scf.name, "packet type missing in table");
 	m_con->Send(PEER_ID_SERVER, scf.channel, pkt, scf.reliable);
@@ -1385,6 +1422,12 @@ bool Client::canSendChatMessage() const
 
 void Client::sendChatMessage(const std::wstring &message)
 {
+	// Forward chat to the Minecraft server via the bridge.
+	if (m_mc_bridge) {
+		m_mc_bridge->sendChat(message);
+		return;
+	}
+
 	const s16 max_queue_size = g_settings->getS16("max_out_chat_queue_size");
 	if (canSendChatMessage()) {
 		u32 now = time(NULL);
@@ -1968,13 +2011,15 @@ void Client::afterContentReceived()
 
 float Client::getRTT()
 {
-	assert(m_con);
+	if (!m_con)
+		return 0.0f; // e.g. Minecraft bridge mode
 	return m_con->getPeerStat(PEER_ID_SERVER,con::AVG_RTT);
 }
 
 float Client::getCurRate()
 {
-	assert(m_con);
+	if (!m_con)
+		return 0.0f; // e.g. Minecraft bridge mode
 	return (m_con->getLocalStat(con::CUR_INC_RATE) +
 			m_con->getLocalStat(con::CUR_DL_RATE));
 }

@@ -8,12 +8,17 @@ The two games are very different, so this is a *proof of concept*: it brings
 across the things that map cleanly onto Luanti — the world's major blocks,
 player names/positions, and chat — rather than every Minecraft feature.
 
-> Status: the Node bridge and the C++ protocol client are implemented and
-> verified end-to-end against a real Minecraft 1.21.4 server stack
-> (flying-squid + Mineflayer). Wiring the decoded data into Luanti's 3D GUI is
-> documented below as a recipe (see *Integrating into the GUI client*); that
-> last step needs a desktop build of Luanti and was not run in the headless CI
-> environment this POC was developed in.
+> Status: implemented and verified end-to-end against a real Minecraft 1.21.4
+> server stack (flying-squid + Mineflayer). The Luanti C++ **client renders the
+> Minecraft world in 3D**, shows the player at the Minecraft spawn position, and
+> exchanges chat with the server. This was validated by building the full Luanti
+> client on Linux and running it headless (Xvfb + Mesa software GL):
+>
+> ![Luanti rendering a Minecraft Java server world via the bridge](mc_bridge_render.png)
+>
+> The HUD shows `pos (25.0, 70.5, 24.0)` — the bridge bot's Minecraft spawn —
+> and the chat line `<BridgeBot> hello minecraft from luanti` was typed in the
+> Luanti client and round-tripped through the Minecraft server.
 
 ## Why a bridge?
 
@@ -53,11 +58,18 @@ requested `26.1.2` once PrismarineJS ships data for it (see *Versions*).
 | `src/network/mcbridge/mc_bridge_protocol.*` | C++ | LMCB decoder (jsoncpp) | ✅ |
 | `src/network/mcbridge/mc_bridge_tcp.*` | C++ | Tiny cross-platform TCP client | ✅ (Linux) |
 | `src/network/mcbridge/mc_bridge_probe.cpp` | C++ | Standalone console client + ASCII world view | ✅ |
+| `src/client/mc_bridge_client.*` | C++ | Engine glue: registers nodes, applies world/chat to the live `Client` | ✅ (renders) |
 
-The C++ files in `src/network/mcbridge/` build as a **standalone** CMake
-project (`mcbridge_proto` library + `mc_bridge_probe` tool). They are *not*
-referenced by the main `src/CMakeLists.txt`, so they cannot affect the normal
-Luanti client build on any platform.
+The decoder/TCP code (`mc_bridge_protocol.*`, `mc_bridge_tcp.*`) is shared by
+two consumers:
+
+- the **standalone** `mc_bridge_probe` tool (`src/network/mcbridge/CMakeLists.txt`),
+  built independently for quick verification; and
+- the **engine** (`src/client/mc_bridge_client.cpp`), compiled into the Luanti
+  client.
+
+Bridge mode in the client is gated behind the `mc_bridge` setting (default
+`false`), so a normal build/run is completely unaffected.
 
 ## Quick start
 
@@ -80,11 +92,30 @@ node bridge.js --mc-host 127.0.0.1 --mc-port 25565 --listen-port 30000
 # 4a. Verify with the Node test client
 node test-client.js 127.0.0.1 30000
 
-# 4b. …or build and run the C++ client
+# 4b. …or build and run the standalone C++ console client
 cd ..
 cmake -S src/network/mcbridge -B build-mcbridge
 cmake --build build-mcbridge
 ./build-mcbridge/mc_bridge_probe 127.0.0.1 30000 8
+```
+
+### Running the full 3D client in bridge mode
+
+Build Luanti as usual, then connect with the `mc_bridge` setting enabled and
+point the client at the **bridge's** host/port:
+
+```sh
+echo "mc_bridge = true" >> minetest.conf      # or any --config file
+./bin/luanti --go --address 127.0.0.1 --port 30000 --name Tester
+```
+
+This was validated headlessly on Linux with software GL:
+
+```sh
+Xvfb :99 -screen 0 1280x720x24 &
+DISPLAY=:99 LIBGL_ALWAYS_SOFTWARE=1 \
+  ./bin/luanti --go --address 127.0.0.1 --port 30000 --name Tester --config /tmp/mc.conf
+import -window root shot.png   # capture the framebuffer
 ```
 
 Pointing at a real server (Spigot/Paper/Vanilla) is the same command, just
@@ -174,6 +205,9 @@ Against a real Minecraft 1.21.4 server (flying-squid) with the C++ client
   delivered to the MC server and echoed back; chat from other Minecraft players
   is relayed to the client.
 - **Players**: join/leave events and player **names** are relayed.
+- **3D rendering**: the full Luanti client, built on Linux and run headless,
+  renders the Minecraft world, places the player at the Minecraft spawn, and
+  shows/sends chat (see the screenshot above).
 
 Player **positions** for *other* players are implemented via Mineflayer's
 standard entity tracking and work on real servers, but could not be exercised
@@ -181,71 +215,42 @@ on the flying-squid test server, which does not broadcast other players'
 entity-spawn packets (and a real Spigot/Paper jar could not be downloaded in
 the sandbox's restricted network). On Vanilla/Spigot/Paper this path is active.
 
-## Integrating into the GUI client
+## How it integrates into the GUI client (as built)
 
-The console client (`mc_bridge_probe`) exercises exactly the decode/transport
-that the full client needs. To render into Luanti's 3D world, reuse the
-`mcbridge_proto` library and drive the existing `Client` API. The relevant
-injection points (file:function) are:
+`McBridgeClient` (`src/client/mc_bridge_client.*`) reuses the shared
+decoder/TCP code and drives the existing `Client` API. The hooks in `Client`
+are all gated behind `m_mc_bridge` (set only when the `mc_bridge` setting is
+true), so the normal code path is untouched:
 
-1. **Register nodes once after connect.** Build one `ContentFeatures` per
-   `mcbridge::Category` and register them with the client's
-   `NodeDefManager::set(name, def)` (`src/nodedef.h`). Keep the returned
-   `content_t` per category in a lookup table. Minimal sketch:
+1. **`Client::connect()`** (`src/client/client.cpp`): in bridge mode it opens
+   the `McBridgeClient` TCP connection instead of the UDP MTP connection, then
+   registers the node categories and marks item/node/media definitions as
+   "received" so `Game::getServerContent()` proceeds without a Luanti server.
 
-   ```cpp
-   // air
-   ContentFeatures f_air;
-   f_air.name = "mcbridge:air";
-   f_air.drawtype = NDT_AIRLIKE;
-   f_air.walkable = false; f_air.pointable = false; f_air.buildable_to = true;
-   f_air.sunlight_propagates = true; f_air.air_equivalent = true;
-   content[(int)Category::AIR] = nodedef->set(f_air.name, f_air);
+2. **Node registration** (`McBridgeClient::registerNodes`): one
+   `ContentFeatures` per `mcbridge::Category`, textured with the engine's
+   built-in `[fill:16x16:#rrggbb` generator — so **no media/assets are needed**.
+   Air is `NDT_AIRLIKE` with `CPT_LIGHT`; the rest are solid `NDT_NORMAL`
+   (glass is `NDT_GLASSLIKE`).
 
-   // a solid, textured block (e.g. dirt)
-   ContentFeatures f_dirt;
-   f_dirt.name = "mcbridge:dirt";
-   f_dirt.drawtype = NDT_NORMAL;
-   for (int i = 0; i < 6; i++) f_dirt.tiledef[i].name = "default_dirt.png";
-   content[(int)Category::DIRT] = nodedef->set(f_dirt.name, f_dirt);
-   // …grass (top/sides), water (NDT_LIQUID), leaves (NDT_ALLFACES), glass, etc.
-   ```
+3. **World data** (`McBridgeClient::applySection`): a Minecraft 16³ section maps
+   exactly to one Luanti `MapBlock`. We fill the block with `setNodeNoCheck`
+   (param1 = full light, since the server provides no lighting) and queue
+   `Client::addUpdateMeshTaskWithEdge`, mirroring `handleCommand_BlockData`.
 
-   (Textures can be borrowed from the bundled `devtest`/`minimal` game or
-   shipped as a tiny client-side texture pack.)
+4. **Local player**: `spawn` messages set `LocalPlayer::setPosition` (scaled by
+   `BS`); `hello` freezes a bright daytime so the unlit world is visible.
 
-2. **Apply world data.** For each `section` message, write its 4096 nodes with
-   `Client::addNode(v3s16 p, MapNode(content[cat]), false)`
-   (`src/client/client.cpp`), or, for efficiency, deserialize directly into
-   `MapBlock`s the way `Client::handleCommand_BlockData`
-   (`src/network/clientpackethandler.cpp`) does and call
-   `addUpdateMeshTaskWithEdge`. Handle `block` messages with a single
-   `addNode`.
+5. **Chat**: incoming `chat` is pushed with `Client::pushToChatQueue`;
+   `Client::sendChatMessage()` is routed to `McBridgeClient::sendChat` →
+   `mcbridge::encodeChat`.
 
-3. **Local player.** On `spawn`, set the `LocalPlayer` position via
-   `ClientEnvironment::getLocalPlayer()` (`src/client/clientenvironment.h`).
+6. **Transport**: `Client::ReceiveAll()` pumps the bridge instead of `m_con`;
+   `Client::Send()` is a no-op in bridge mode (there is no Luanti server).
 
-4. **Other players.** For each `player` message, create/update a `GenericCAO`
-   with a nametag through `ClientEnvironment::addActiveObject`
-   (`src/client/content_cao.*`); remove on `player_leave`.
-
-5. **Chat.** Push `chat` messages to the UI with `Client::pushToChatQueue`,
-   and forward locally-typed chat to the bridge with
-   `mcbridge::encodeChat(...)` from `Client::sendChatMessage`
-   (`src/client/client.cpp`).
-
-6. **Transport / lifecycle.** Open the `mcbridge::TcpClient` when the user
-   connects to a bridge address, and pump `Decoder::push` from `Client::step`
-   (`src/client/client.cpp`). The cleanest way to make this look like a normal
-   server to the rest of the engine is to add a connection mode that *skips*
-   the usual content-download gates in `Game::connectToServer`
-   (`src/client/game.cpp`) — those gates wait for `nodedef`/`media` from a
-   Luanti server, which the bridge doesn't send (we register nodes ourselves in
-   step 1).
-
-A simple way to select the bridge at runtime is a URL/scheme convention (e.g.
-`mc://host:port`) or a settings flag parsed where the server address is read in
-`src/client/game.cpp`.
+Other-player **avatars** are not yet drawn (step for `GenericCAO`s via
+`ClientEnvironment::addActiveObject` is the natural next step); join/leave still
+appear in chat.
 
 ## Platform notes
 
@@ -253,8 +258,10 @@ A simple way to select the bridge at runtime is a URL/scheme convention (e.g.
   on Windows (`mc_bridge_tcp.cpp`), so it is portable. It was compiled and run
   on Linux; the Windows path is guarded by `#ifdef _WIN32` but not exercised
   here.
-- Nothing in this feature is wired into the default Luanti build, so it cannot
-  break existing Linux/macOS/Windows client builds.
+- The engine glue compiles into the client, but is inert unless `mc_bridge` is
+  enabled, so existing Linux/macOS/Windows behaviour is unchanged. Verified to
+  build and run on Linux; the Windows socket path is guarded by `#ifdef _WIN32`
+  but not exercised here.
 - The Node bridge runs anywhere Node does and can run on a different machine
   from the Luanti client.
 
@@ -265,8 +272,8 @@ A simple way to select the bridge at runtime is a URL/scheme convention (e.g.
 - No inventory, mobs, item entities, day/night sync, or world interaction
   (digging/placing back to the server) yet — `move`/`chat` are the only
   client→server messages.
-- Player avatars are nametags + positions, not Minecraft skins/models.
+- Other players' avatars/positions are not drawn in the 3D client yet (the
+  bridge relays them and the standalone probe shows them); only the local
+  player position is applied.
 - Offline-mode auth only in the POC; online-mode needs Mineflayer's Microsoft
   auth in `bridge.js`.
-- The GUI integration (above) is documented but not yet committed as engine
-  code.
