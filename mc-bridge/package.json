@@ -1,0 +1,19 @@
+{
+  "name": "luanti-mc-bridge",
+  "version": "0.1.0",
+  "private": true,
+  "type": "commonjs",
+  "description": "Bridge: lets a Luanti client connect to a Minecraft Java Edition server via PrismarineJS",
+  "scripts": {
+    "server": "node server.js",
+    "bridge": "node bridge.js",
+    "test": "node test-blockmap.js",
+    "test-client": "node test-client.js",
+    "place": "node place.js"
+  },
+  "dependencies": {
+    "mineflayer": "^4.20.0",
+    "minecraft-protocol": "^1.47.0",
+    "flying-squid": "^1.12.0"
+  }
+}

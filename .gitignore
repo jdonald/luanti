@@ -142,3 +142,6 @@ lib/irrlichtmt
 
 # Generated mod storage database
 client/mod_storage.sqlite
+
+# Minecraft bridge standalone build output
+/build-mcbridge/
