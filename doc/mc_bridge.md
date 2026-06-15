@@ -204,7 +204,9 @@ Against a real Minecraft 1.21.4 server (flying-squid) with the C++ client
 - **Chat** in both directions: a message sent from the (Luanti-side) client is
   delivered to the MC server and echoed back; chat from other Minecraft players
   is relayed to the client.
-- **Players**: join/leave events and player **names** are relayed.
+- **Players**: join/leave events and player **names** are relayed; other
+  players are drawn as nametagged avatars in the 3D client (verified headless
+  with `--demo-players`, see screenshot below).
 - **3D rendering**: the full Luanti client, built on Linux and run headless,
   renders the Minecraft world, places the player at the Minecraft spawn, and
   shows/sends chat (see the screenshot above).
@@ -248,9 +250,14 @@ true), so the normal code path is untouched:
 6. **Transport**: `Client::ReceiveAll()` pumps the bridge instead of `m_con`;
    `Client::Send()` is a no-op in bridge mode (there is no Luanti server).
 
-Other-player **avatars** are not yet drawn (step for `GenericCAO`s via
-`ClientEnvironment::addActiveObject` is the natural next step); join/leave still
-appear in chat.
+7. **Other players.** Each `player` message creates/updates a `GenericCAO`
+   (`McBridgeClient::applyPlayer`): a node-shaped avatar with a floating
+   nametag, added via `ClientEnvironment::addActiveObject` and moved with
+   `AO_CMD_UPDATE_POSITION` messages; `player_leave` removes it. The avatar is
+   synthesized from the same binary object protocol the server uses (an init
+   blob plus `AO_CMD_SET_PROPERTIES` / `AO_CMD_ATTACH_TO` messages).
+
+![Other players rendered as nametagged avatars](mc_bridge_players.png)
 
 ## Platform notes
 
@@ -272,8 +279,9 @@ appear in chat.
 - No inventory, mobs, item entities, day/night sync, or world interaction
   (digging/placing back to the server) yet — `move`/`chat` are the only
   client→server messages.
-- Other players' avatars/positions are not drawn in the 3D client yet (the
-  bridge relays them and the standalone probe shows them); only the local
-  player position is applied.
+- Other players are drawn as nametagged node-shaped avatars, not Minecraft
+  skins/models. (On the flying-squid test server, which doesn't broadcast other
+  players' entities, use `bridge.js --demo-players N` to exercise this; real
+  Spigot/Paper/Vanilla servers drive it directly.)
 - Offline-mode auth only in the POC; online-mode needs Mineflayer's Microsoft
   auth in `bridge.js`.

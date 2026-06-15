@@ -5,16 +5,22 @@
 
 #include "client.h"
 #include "clientenvironment.h"
+#include "content_cao.h"
 #include "localplayer.h"
 #include "nodedef.h"
+#include "object_properties.h"
+#include "activeobject.h"
 #include "map.h"
 #include "mapsector.h"
 #include "mapblock.h"
 #include "chatmessage.h"
 #include "constants.h"
 #include "log.h"
+#include "util/serialize.h"
 #include "util/string.h"
 #include "util/pointabilities.h"
+
+#include <sstream>
 
 #include "../network/mcbridge/mc_bridge_protocol.h"
 #include "../network/mcbridge/mc_bridge_tcp.h"
@@ -163,10 +169,8 @@ void McBridgeClient::applyMessage(Client *client, const mcbridge::Message &msg)
 		break;
 	case Type::Spawn: {
 		LocalPlayer *player = client->getEnv().getLocalPlayer();
-		if (player) {
+		if (player)
 			player->setPosition(v3f(msg.x, msg.y, msg.z) * BS);
-			m_spawn_applied = true;
-		}
 		break;
 	}
 	case Type::Section:
@@ -183,10 +187,16 @@ void McBridgeClient::applyMessage(Client *client, const mcbridge::Message &msg)
 		client->pushToChatQueue(new ChatMessage(utf8_to_wide(msg.text)));
 		break;
 	case Type::Player:
-	case Type::PlayerLeave:
-		// Other-player avatars are not yet rendered; join/leave still appear
-		// in chat. See doc/mc_bridge.md ("Limitations").
+		applyPlayer(client, msg);
 		break;
+	case Type::PlayerLeave: {
+		auto it = m_players.find(msg.id);
+		if (it != m_players.end()) {
+			client->getEnv().removeActiveObject(it->second);
+			m_players.erase(it);
+		}
+		break;
+	}
 	default:
 		break;
 	}
@@ -217,6 +227,114 @@ void McBridgeClient::applySection(Client *client, const mcbridge::Section &sec)
 			}
 
 	client->addUpdateMeshTaskWithEdge(bp, false);
+}
+
+namespace
+{
+// Other players are drawn as an upright node-shaped block with a nametag. The
+// node-mesh visual reuses the same rendering path as the world nodes. The
+// visual is centred on the object, so we lift it half its height to make it
+// stand on the reported (feet) position.
+const float AVATAR_H = 1.8f;
+
+v3f avatarPos(const mcbridge::Message &m)
+{
+	return v3f(m.x, m.y + AVATAR_H * 0.5f, m.z) * BS;
+}
+
+std::string buildPropertyPacket(const std::string &name, content_t node_content)
+{
+	ObjectProperties prop;
+	prop.visual = OBJECTVISUAL_NODE;
+	prop.node = MapNode(node_content, 0xff, 0);
+	prop.visual_size = v3f(0.8f, AVATAR_H, 0.8f);
+	prop.nametag = name;
+	prop.nametag_color = video::SColor(255, 255, 255, 255);
+	prop.collisionbox = aabb3f(-0.4f, -AVATAR_H * 0.5f, -0.4f,
+			0.4f, AVATAR_H * 0.5f, 0.4f);
+	prop.makes_footstep_sound = false;
+	prop.is_visible = true;
+	prop.glow = 14; // fully lit regardless of surrounding map light
+
+	std::ostringstream os(std::ios::binary);
+	writeU8(os, AO_CMD_SET_PROPERTIES);
+	prop.serialize(os);
+	return os.str();
+}
+
+// An (empty) attachment command. The client only computes object visibility
+// (m_is_visible) when it processes AO_CMD_ATTACH_TO, so this is required for
+// the avatar to be drawn at all.
+std::string buildAttachPacket()
+{
+	std::ostringstream os(std::ios::binary);
+	writeU8(os, AO_CMD_ATTACH_TO);
+	writeS16(os, 0);              // parent id (not attached)
+	os << serializeString16("");  // bone
+	writeV3F32(os, v3f(0, 0, 0)); // position
+	writeV3F32(os, v3f(0, 0, 0)); // rotation
+	writeU8(os, 0);              // force_visible
+	return os.str();
+}
+
+std::string buildInitData(u16 id, const std::string &name, const v3f &pos,
+		float yaw, content_t node_content)
+{
+	std::ostringstream os(std::ios::binary);
+	writeU8(os, 1);                       // version
+	os << serializeString16(name);        // name
+	writeU8(os, 1);                       // is_player
+	writeU16(os, id);                     // id
+	writeV3F32(os, pos);                  // position (BS units)
+	writeV3F32(os, v3f(0, yaw, 0));       // rotation (degrees)
+	writeU16(os, 20);                     // hp
+	writeU8(os, 2);                       // two messages follow
+	os << serializeString32(buildPropertyPacket(name, node_content));
+	os << serializeString32(buildAttachPacket());
+	return os.str();
+}
+
+std::string buildPositionUpdate(const v3f &pos, float yaw)
+{
+	std::ostringstream os(std::ios::binary);
+	writeU8(os, AO_CMD_UPDATE_POSITION);
+	writeV3F32(os, pos);            // position
+	writeV3F32(os, v3f(0, 0, 0));   // velocity
+	writeV3F32(os, v3f(0, 0, 0));   // acceleration
+	writeV3F32(os, v3f(0, yaw, 0)); // rotation
+	writeU8(os, 1);                 // do_interpolate
+	writeU8(os, 0);                 // is_end_position
+	writeF32(os, 0.2f);             // update_interval (bridge sends ~1/s)
+	return os.str();
+}
+}
+
+void McBridgeClient::applyPlayer(Client *client, const mcbridge::Message &msg)
+{
+	// Avatars create scene nodes and nametags, which need the camera. It only
+	// exists once the client is fully in-game, so ignore player updates until
+	// then; the bridge re-sends player state continuously, so nothing is lost.
+	if (!client->getCamera())
+		return;
+
+	const v3f pos = avatarPos(msg);
+	auto it = m_players.find(msg.id);
+	if (it == m_players.end()) {
+		// New avatar, drawn as the distinctive "unknown" (magenta) block.
+		const u16 id = m_next_obj_id++;
+		std::unique_ptr<ClientActiveObject> cao =
+				std::make_unique<GenericCAO>(client, &client->getEnv());
+		cao->setId(id);
+		cao->initialize(buildInitData(id, msg.name, pos, msg.yaw,
+				m_content[15]));
+		const u16 new_id = client->getEnv().addActiveObject(std::move(cao));
+		if (new_id)
+			m_players[msg.id] = new_id;
+	} else {
+		// Move existing avatar.
+		client->getEnv().processActiveObjectMessage(
+				it->second, buildPositionUpdate(pos, msg.yaw));
+	}
 }
 
 void McBridgeClient::sendChat(const std::wstring &message)

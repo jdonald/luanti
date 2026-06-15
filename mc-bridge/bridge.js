@@ -31,7 +31,8 @@ function parseArgs (argv) {
     mcVersion: false, // false => auto-negotiate
     listenPort: 30000,
     radius: 3, // chunk radius around player to stream
-    yPad: 40 // +/- vertical band around player to stream
+    yPad: 40, // +/- vertical band around player to stream
+    demoPlayers: 0 // emit N synthetic moving players (for testing avatars)
   }
   for (let i = 2; i < argv.length; i++) {
     const k = argv[i]
@@ -43,6 +44,7 @@ function parseArgs (argv) {
       case '--mc-version': a.mcVersion = v; i++; break
       case '--listen-port': a.listenPort = parseInt(v, 10); i++; break
       case '--radius': a.radius = parseInt(v, 10); i++; break
+      case '--demo-players': a.demoPlayers = parseInt(v, 10); i++; break
       case '--y-pad': a.yPad = parseInt(v, 10); i++; break
     }
   }
@@ -226,6 +228,26 @@ function sendPlayer (sockOrNull, id, name, pos, yaw, pitch) {
   else broadcast(msg)
 }
 
+// Emit N synthetic players that walk in circles around the bot's spawn. Useful
+// for exercising the Luanti client's avatar/nametag rendering without relying
+// on the test server broadcasting real player entities.
+function startDemoPlayers () {
+  const base = bot.entity.position
+  let t = 0
+  console.log(`[demo] emitting ${opts.demoPlayers} synthetic players`)
+  setInterval(() => {
+    t += 0.1
+    for (let i = 0; i < opts.demoPlayers; i++) {
+      // Spread the avatars in a line a few blocks north (+Z) of spawn, with a
+      // gentle bob/sway so movement updates are exercised too.
+      const x = base.x + (i - (opts.demoPlayers - 1) / 2) * 2
+      const z = base.z + 6
+      const y = base.y + Math.sin(t + i) * 0.25
+      broadcast({ t: 'player', id: 'demo' + i, name: 'DemoPlayer' + (i + 1), x, y, z, yaw: 180, pitch: 0 })
+    }
+  }, 200)
+}
+
 function sendAllPlayers (sockOrNull) {
   if (!bot) return
   // Iterate tracked entities; player entities carry a position once the
@@ -274,6 +296,8 @@ function startBot () {
     // periodic streaming + player updates
     setInterval(() => streamAround(null), 3000)
     setInterval(() => sendAllPlayers(null), 1000)
+    if (opts.demoPlayers > 0)
+      startDemoPlayers()
     // heartbeat: keeps us observable and the connection active
     setInterval(() => {
       if (!bot || !bot.entity) return

@@ -14,6 +14,7 @@
 
 #include <memory>
 #include <string>
+#include <unordered_map>
 #include "irrlichttypes.h"
 #include "mapnode.h" // content_t
 
@@ -56,6 +57,7 @@ public:
 private:
 	void applyMessage(Client *client, const mcbridge::Message &msg);
 	void applySection(Client *client, const mcbridge::Section &sec);
+	void applyPlayer(Client *client, const mcbridge::Message &msg);
 
 	std::unique_ptr<mcbridge::TcpClient> m_sock;
 	std::unique_ptr<mcbridge::Decoder> m_decoder;
@@ -63,5 +65,8 @@ private:
 	// Category id -> registered Luanti content id.
 	content_t m_content[16];
 	bool m_nodes_registered = false;
-	bool m_spawn_applied = false;
+
+	// Minecraft player id -> Luanti active-object id (other players' avatars).
+	std::unordered_map<std::string, u16> m_players;
+	u16 m_next_obj_id = 1;
 };
